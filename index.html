@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ラングトンのアリ セルオートマトン ルール可視化</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background: #0f172a; }
+  canvas { image-rendering: pixelated; }
+  #canvas-container { position: relative; display: inline-block; }
+  .ant-dot { position: absolute; width: 4px; height: 4px; background: red; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; }
+</style>
+</head>
+<body class="min-h-screen text-white p-4">
+<div class="max-w-4xl mx-auto">
+  <h1 class="text-2xl font-bold text-center mb-1 text-cyan-300">🐜 ラングトンのアリ</h1>
+  <p class="text-center text-slate-400 text-sm mb-4">セルオートマトン ルール可視化</p>
+
+  <div class="flex flex-col lg:flex-row gap-4">
+    <!-- Canvas area -->
+    <div class="flex-1 flex flex-col items-center">
+      <div id="canvas-container" class="border border-slate-600 rounded">
+        <canvas id="antCanvas" width="600" height="600"></canvas>
+      </div>
+      <div class="mt-2 text-slate-300 text-sm flex gap-6">
+        <span>ステップ: <span id="stepCounter" class="text-cyan-400 font-mono font-bold">0</span></span>
+        <span>アリの向き: <span id="antDir" class="text-yellow-400 font-mono">↑</span></span>
+      </div>
+    </div>
+
+    <!-- Controls -->
+    <div class="lg:w-72 flex flex-col gap-3">
+      <!-- Rule input -->
+      <div class="bg-slate-800 rounded-lg p-3">
+        <label class="block text-slate-300 text-sm font-semibold mb-2">ルール文字列</label>
+        <input id="ruleInput" type="text" value="RL" maxlength="16"
+          class="w-full bg-slate-700 text-white px-3 py-1.5 rounded font-mono text-lg uppercase tracking-widest border border-slate-600 focus:border-cyan-400 focus:outline-none"
+          placeholder="例: RL, LLRR, RLLR" aria-label="ルール文字列">
+        <p class="text-slate-500 text-xs mt-1">R=右折, L=左折（文字数=状態数）</p>
+        <div class="flex gap-2 mt-2 flex-wrap">
+          <button onclick="setRule('RL')" class="text-xs bg-slate-600 hover:bg-slate-500 px-2 py-1 rounded">RL</button>
+          <button onclick="setRule('LLRR')" class="text-xs bg-slate-600 hover:bg-slate-500 px-2 py-1 rounded">LLRR</button>
+          <button onclick="setRule('RLLR')" class="text-xs bg-slate-600 hover:bg-slate-500 px-2 py-1 rounded">RLLR</button>
+          <button onclick="setRule('RRLL')" class="text-xs bg-slate-600 hover:bg-slate-500 px-2 py-1 rounded">RRLL</button>
+          <button onclick="setRule('LRRL')" class="text-xs bg-slate-600 hover:bg-slate-500 px-2 py-1 rounded">LRRL</button>
+        </div>
+      </div>
+
+      <!-- Speed -->
+      <div class="bg-slate-800 rounded-lg p-3">
+        <label class="block text-slate-300 text-sm font-semibold mb-2">
+          速度: <span id="speedVal" class="text-cyan-400 font-mono">10</span> ステップ/フレーム
+        </label>
+        <input id="speedSlider" type="range" min="1" max="500" value="10"
+          class="w-full accent-cyan-400"
+          aria-label="速度スライダー"
+          oninput="document.getElementById('speedVal').textContent=this.value">
+      </div>
+
+      <!-- Buttons -->
+      <div class="flex gap-2">
+        <button id="playBtn" onclick="togglePlay()"
+          class="flex-1 bg-cyan-600 hover:bg-cyan-500 text-white font-bold py-2 px-4 rounded-lg transition-colors"
+          aria-label="再生/一時停止">▶ 再生</button>
+        <button onclick="stepOnce()"
+          class="flex-1 bg-slate-600 hover:bg-slate-500 text-white font-bold py-2 px-4 rounded-lg transition-colors"
+          aria-label="1ステップ">1步</button>
+      </div>
+      <button onclick="resetSim()"
+        class="w-full bg-red-800 hover:bg-red-700 text-white font-bold py-2 px-4 rounded-lg transition-colors"
+        aria-label="リセット">🔄 リセット</button>
+
+      <!-- Color legend -->
+      <div class="bg-slate-800 rounded-lg p-3">
+        <p class="text-slate-300 text-sm font-semibold mb-2">カラーマップ</p>
+        <div id="colorLegend" class="flex flex-wrap gap-2"></div>
+      </div>
+
+      <!-- Info -->
+      <div class="bg-slate-800 rounded-lg p-3 text-xs text-slate-400">
+        <p class="font-semibold text-slate-300 mb-1">📖 仕組み</p>
+        <p>各セルは状態を持つ。アリがセルに入ると、ルール文字(R/L)に従い向きを変え、セルの状態を次へ進め、前進する。多状態ルールで複雑なパターンが生まれる。</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const GRID = 200;
+const CELL = 3; // pixels per cell on 600px canvas
+const canvas = document.getElementById('antCanvas');
+const ctx = canvas.getContext('2d');
+
+let grid = new Uint8Array(GRID * GRID);
+let antX = GRID / 2, antY = GRID / 2;
+let antDir = 0; // 0=N,1=E,2=S,3=W
+let steps = 0;
+let running = false;
+let animId = null;
+let rule = ['R', 'L'];
+let numStates = 2;
+let stateColors = [];
+let dirty = true; // full redraw needed
+
+const DIRS = [{dx:0,dy:-1},{dx:1,dy:0},{dx:0,dy:1},{dx:-1,dy:0}];
+const DIR_ARROWS = ['↑','→','↓','←'];
+
+function generateColors(n) {
+  const colors = [];
+  // State 0 = white, State 1 = dark, rest = hues
+  const palette = [
+    '#ffffff','#1e1e1e','#ef4444','#3b82f6','#22c55e',
+    '#f59e0b','#8b5cf6','#ec4899','#06b6d4','#84cc16',
+    '#f97316','#14b8a6','#a855f7','#e11d48','#0ea5e9'
+  ];
+  for (let i = 0; i < n; i++) {
+    if (i < palette.length) colors.push(palette[i]);
+    else {
+      const h = (i * 137.5) % 360;
+      colors.push(`hsl(${h},70%,55%)`);
+    }
+  }
+  return colors;
+}
+
+function parseRule(str) {
+  str = str.toUpperCase().replace(/[^RL]/g, '');
+  if (str.length < 2) str = 'RL';
+  return str.split('');
+}
+
+function setRule(r) {
+  document.getElementById('ruleInput').value = r;
+  applyRule();
+}
+
+function applyRule() {
+  const r = document.getElementById('ruleInput').value;
+  rule = parseRule(r);
+  numStates = rule.length;
+  stateColors = generateColors(numStates);
+  updateColorLegend();
+  dirty = true;
+}
+
+function updateColorLegend() {
+  const legend = document.getElementById('colorLegend');
+  legend.innerHTML = '';
+  for (let i = 0; i < numStates; i++) {
+    const div = document.createElement('div');
+    div.className = 'flex items-center gap-1 text-xs';
+    const swatch = document.createElement('span');
+    swatch.style.cssText = `display:inline-block;width:14px;height:14px;background:${stateColors[i]};border:1px solid #555;border-radius:2px;`;
+    const lbl = document.createElement('span');
+    lbl.className = 'text-slate-300';
+    lbl.textContent = `${i}:${rule[i]}`;
+    div.appendChild(swatch);
+    div.appendChild(lbl);
+    legend.appendChild(div);
+  }
+}
+
+function resetSim() {
+  grid = new Uint8Array(GRID * GRID);
+  antX = GRID / 2;
+  antY = GRID / 2;
+  antDir = 0;
+  steps = 0;
+  applyRule();
+  dirty = true;
+  drawGrid();
+  document.getElementById('stepCounter').textContent = '0';
+  document.getElementById('antDir').textContent = DIR_ARROWS[0];
+  if (running) { running = false; document.getElementById('playBtn').textContent = '▶ 再生'; }
+}
+
+function stepSim() {
+  const idx = antY * GRID + antX;
+  const state = grid[idx];
+  const turn = rule[state];
+  // Turn
+  if (turn === 'R') antDir = (antDir + 1) % 4;
+  else antDir = (antDir + 3) % 4;
+  // Update cell
+  grid[idx] = (state + 1) % numStates;
+  // Draw updated cell
+  drawCell(antX, antY, grid[idx]);
+  // Move
+  antX = (antX + DIRS[antDir].dx + GRID) % GRID;
+  antY = (antY + DIRS[antDir].dy + GRID) % GRID;
+  steps++;
+}
+
+function drawCell(x, y, state) {
+  ctx.fillStyle = stateColors[state];
+  ctx.fillRect(x * CELL, y * CELL, CELL, CELL);
+}
+
+function drawGrid() {
+  ctx.fillStyle = stateColors[0] || '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  for (let y = 0; y < GRID; y++) {
+    for (let x = 0; x < GRID; x++) {
+      const s = grid[y * GRID + x];
+      if (s !== 0) {
+        ctx.fillStyle = stateColors[s];
+        ctx.fillRect(x * CELL, y * CELL, CELL, CELL);
+      }
+    }
+  }
+  dirty = false;
+}
+
+function drawAntIndicator() {
+  // Draw a small red pixel at ant position
+  ctx.fillStyle = '#ff0000';
+  ctx.fillRect(antX * CELL, antY * CELL, CELL, CELL);
+}
+
+function stepOnce() {
+  if (dirty) drawGrid();
+  stepSim();
+  drawAntIndicator();
+  document.getElementById('stepCounter').textContent = steps;
+  document.getElementById('antDir').textContent = DIR_ARROWS[antDir];
+}
+
+function togglePlay() {
+  running = !running;
+  const btn = document.getElementById('playBtn');
+  if (running) {
+    btn.textContent = '⏸ 停止';
+    btn.className = btn.className.replace('bg-cyan-600 hover:bg-cyan-500', 'bg-yellow-600 hover:bg-yellow-500');
+    animate();
+  } else {
+    btn.textContent = '▶ 再生';
+    btn.className = btn.className.replace('bg-yellow-600 hover:bg-yellow-500', 'bg-cyan-600 hover:bg-cyan-500');
+    if (animId) cancelAnimationFrame(animId);
+  }
+}
+
+function animate() {
+  if (!running) return;
+  if (dirty) drawGrid();
+  const spf = parseInt(document.getElementById('speedSlider').value);
+  for (let i = 0; i < spf; i++) stepSim();
+  drawAntIndicator();
+  document.getElementById('stepCounter').textContent = steps;
+  document.getElementById('antDir').textContent = DIR_ARROWS[antDir];
+  animId = requestAnimationFrame(animate);
+}
+
+// Init
+applyRule();
+drawGrid();
+</script>
+</body>
+</html>
